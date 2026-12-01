@@ -40,13 +40,14 @@ export async function getAuthContext() {
     supabase.from("territorial_roles").select("*").eq("user_id",session.user.id).eq("active",true),
   ]);
   const profile=profileRes.data||null, roles=rolesRes.data||[];
-  const canCurate=["admin_nacional","curador_nacional"].includes(profile?.global_role)||roles.length>0;
+  if(profileRes.error||rolesRes.error)throw profileRes.error||rolesRes.error;
+  const canCurate=profile?.active===true&&(["admin_nacional","curador_nacional"].includes(profile.global_role)||roles.some(r=>["coordinador_regional","curador_territorial"].includes(r.role)));
   return { user:session.user, profile, roles, canCurate };
 }
 
 export function onAuthChange(callback){
   if(!supabaseEnabled)return()=>{};
-  const {data}=supabase.auth.onAuthStateChange(()=>callback());
+  const {data}=supabase.auth.onAuthStateChange(()=>{setTimeout(()=>callback(),0)});
   return()=>data.subscription.unsubscribe();
 }
 
@@ -82,21 +83,27 @@ export async function loadState(){
 
 export async function saveLocalState(state){window.localStorage?.setItem(STORAGE_KEY,JSON.stringify(state));}
 
+// Explicit allowlist: never serialize the private report object into a finding.
+export function publicFinding(f) {
+  const keys=["id","folio","nivel","region","departamento","municipio","territorio","ambitoTipo","ambitoNombre","entidadTipo","entidad","materia","impacto","rutaControl","actoTipo","actoId","fecha","clase","hecho","norma","fuente","verificacion","replica","publicado"];
+  return Object.fromEntries(keys.filter(k=>Object.hasOwn(f,k)).map(k=>[k,f[k]]));
+}
 export async function upsertFinding(f){
-  if(!supabaseEnabled)return;
+  if(!supabaseEnabled)throw new Error("Backend no disponible; no se guardó la ficha.");
+  f=publicFinding(f);
   const row={id:f.id,level:f.nivel||"nacional",region:f.region||null,department:f.departamento||null,municipality:f.municipio||null,territory:f.territorio||null,entity_name:f.entidad||"",act_type:f.actoTipo||"",act_id:f.actoId||"",act_date:f.fecha||null,finding_class:f.clase||"integridad",verification_status:f.verificacion||"sinverificar",replica_status:f.replica||"no_notificado",published:Boolean(f.publicado),payload:f};
   const {error}=await supabase.from("findings").upsert(row,{onConflict:"id"});if(error)throw error;
 }
 
 export async function submitReport(report){
-  if(!supabaseEnabled)return null;
+  if(!supabaseEnabled)throw new Error("Backend no disponible; no se recibió el reporte.");
   const {contacto="",...publicReport}=report;
   const {data,error}=await supabase.rpc("submit_report",{p_report:publicReport,p_contact:contacto||null});if(error)throw error;return data;
 }
 
 export async function resolveReport(report,finding){
-  if(!supabaseEnabled)return;
-  const {error}=await supabase.rpc("resolve_report",{p_report_id:report.id,p_finding:finding||null,p_outcome:finding?"promoted":"discarded"});if(error)throw error;
+  if(!supabaseEnabled)throw new Error("Backend no disponible.");
+  const {error}=await supabase.rpc("resolve_report",{p_report_id:report.id,p_finding:finding?publicFinding(finding):null,p_outcome:finding?"promoted":"discarded"});if(error)throw error;
 }
 
 export async function loadCaseDetail(findingId,canCurate=false){
@@ -108,6 +115,8 @@ export async function loadCaseDetail(findingId,canCurate=false){
 }
 
 export async function addCaseSource({findingId,title,url,reference,isPrimary=false,isPublic=true,verified=false,userId}){
+  if(!title?.trim()||(!url?.trim()&&!reference?.trim()))throw new Error("Identifica la fuente con título y URL o referencia.");
+  if(url&&!/^https?:\/\//i.test(url))throw new Error("Usa una URL HTTP o HTTPS.");
   const row={finding_id:findingId,source_type:isPrimary?"fuente_primaria":"fuente_complementaria",title:title||null,url:url||null,reference:reference||null,is_primary:isPrimary,is_public:isPublic,verified,created_by:userId||null,verified_by:verified?(userId||null):null,verified_at:verified?new Date().toISOString():null};
   const {error}=await supabase.from("sources").insert(row);if(error)throw error;
 }
