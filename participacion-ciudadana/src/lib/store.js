@@ -29,18 +29,16 @@ export async function getSession(){
 
 export function onAuthChange(callback){
   if(!supabase)return()=>{};
-  const {data}=supabase.auth.onAuthStateChange(async(_event,session)=>{
-    let profile=null,roles=[];
-    if(session?.user){
-      const [p,r]=await Promise.all([
-        supabase.from('citizen_profiles').select('*').eq('id',session.user.id).maybeSingle(),
-        supabase.rpc('my_governance_roles')
-      ]);
-      profile=p.data||null;roles=r.data||[];
-    }
-    callback({user:session?.user||null,profile,roles});
+  let active=true, generation=0;
+  const {data}=supabase.auth.onAuthStateChange((_event,session)=>{
+    const g=++generation;
+    if(!session?.user){callback({user:null,profile:null,roles:[]});return;}
+    setTimeout(async()=>{
+      try{const next=await getSession();if(active&&g===generation)callback(next);}
+      catch{if(active&&g===generation)callback({user:null,profile:null,roles:[]});}
+    },0);
   });
-  return()=>data.subscription.unsubscribe();
+  return()=>{active=false;generation++;data.subscription.unsubscribe();};
 }
 
 export async function signInWithEmail(email){
